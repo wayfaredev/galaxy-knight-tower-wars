@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>Galaxy Knight - Tower Wars</title>
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #080d17;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+<meta name='apple-mobile-web-app-capable' content='yes'>
+<meta name='mobile-web-app-capable' content='yes'>
+<meta name='apple-mobile-web-app-status-bar-style' content='black'>
+<meta name='apple-mobile-web-app-title' content='Tower Wars'>
+<meta name='theme-color' content='#000000'>
+<style>
+/* Seite fest auf den sichtbaren Bereich: kein Scrollen, kein Gummiband, kein Markieren, kein Lupen-/Kopiermenü */
+html, body {
+	position: fixed;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	overscroll-behavior: none;
+	-webkit-text-size-adjust: 100%;
+}
+html, body, #canvas {
+	touch-action: none;
+	-webkit-user-select: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+	-webkit-tap-highlight-color: transparent;
+}
+</style>
+<script>
+(function () {
+	var d = document, el = d.documentElement, nav = navigator;
+	// iPhone/iPad – auch iPad-Chrome und iPad-Safari, die sich als Mac ausgeben
+	var ios = /iPad|iPhone|iPod/.test(nav.userAgent) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+	var touch = ('ontouchstart' in window) || nav.maxTouchPoints > 0;
+	// Vom Home-Bildschirm gestartet: läuft schon ohne Browserleisten
+	var standalone = nav.standalone === true ||
+		!!(window.matchMedia && matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches);
+
+	// Zoomen per Doppeltipp/Spreizen abschalten (iOS hält sich nicht an user-scalable, darum zusätzlich unten)
+	var vp = d.querySelector('meta[name=viewport]');
+	if (vp) vp.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no';
+
+	if (touch) {
+		var stop = function (e) { if (e.cancelable) e.preventDefault(); };
+		// Godot liest die Finger direkt am Canvas, das Verhindern hier betrifft nur das Browserverhalten
+		['gesturestart', 'gesturechange', 'gestureend', 'touchmove', 'dblclick'].forEach(function (t) {
+			d.addEventListener(t, stop, { passive: false });
+		});
+		d.addEventListener('contextmenu', stop);
+		d.addEventListener('selectstart', stop);
+	}
+
+	// Größe nachziehen: iOS meldet nach dem Drehen, beim Ein-/Ausblenden der Leisten oder nach dem Vollbild
+	// die endgültige Fenstergröße oft erst verspätet. Godot passt den Canvas bei jedem resize an.
+	var kick = function () {
+		[60, 300, 700].forEach(function (t) {
+			setTimeout(function () {
+				if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+				window.dispatchEvent(new Event('resize'));
+			}, t);
+		});
+	};
+	window.addEventListener('orientationchange', kick);
+	if (window.visualViewport) window.visualViewport.addEventListener('resize', kick);
+	d.addEventListener('fullscreenchange', kick);
+	d.addEventListener('webkitfullscreenchange', kick);
+	window.addEventListener('pageshow', kick);
+
+	// Vollbild (Fullscreen-API). Nicht auf iPhone/iPad: Dort gibt es sie entweder gar nicht (iPhone) oder WebKit
+	// beendet das Vollbild bei schnellem Tippen von selbst (Schutz vor falschen Tastaturen, iPad – auch in Chrome,
+	// das auf iOS WebKit nutzt). Stattdessen füllt das Spiel einfach den sichtbaren Bereich aus;
+	// echtes Vollbild auf iOS nur über den Home-Bildschirm.
+	function active() { return !!(d.fullscreenElement || d.webkitFullscreenElement); }
+	function supported() {
+		if (ios || standalone) return false;
+		var enabled = d.fullscreenEnabled;
+		if (enabled === undefined) enabled = d.webkitFullscreenEnabled;
+		return enabled !== false && !!(el.requestFullscreen || el.webkitRequestFullscreen);
+	}
+	function lock() {
+		try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('portrait').catch(function () {}); } catch (e) {}
+	}
+	function enter() {
+		try {
+			var p = el.requestFullscreen ? el.requestFullscreen({ navigationUI: 'hide' }) : el.webkitRequestFullscreen();
+			if (p && p.then) p.then(lock).catch(function () {}); else lock();
+		} catch (e) {}
+	}
+	function exit() {
+		try { if (d.exitFullscreen) d.exitFullscreen(); else if (d.webkitExitFullscreen) d.webkitExitFullscreen(); } catch (e) {}
+	}
+	// window.gkFullscreen nutzt der Vollbild-Knopf im Spiel (noch nicht eingebaut)
+	window.gkFullscreen = {
+		ios: ios,
+		standalone: standalone,
+		supported: supported,
+		active: active,
+		toggle: function () { if (active()) exit(); else if (supported()) enter(); }
+	};
+	// Android & Co.: Browser erlauben Vollbild nur nach einer Berührung, darum schaltet der erste Fingertipp um.
+	// Nur ein echter Finger (pointerType touch/pen), kein Mausklick: Laptops mit Touchscreen melden auch touch,
+	// dort soll der erste Klick mit der Maus nicht ins Vollbild springen.
+	if (touch && supported()) {
+		var first = function (e) {
+			if (e.type === 'pointerup' && e.pointerType === 'mouse') return;
+			d.removeEventListener('touchend', first, true);
+			d.removeEventListener('pointerup', first, true);
+			if (!active()) enter();
+		};
+		d.addEventListener('touchend', first, true);
+		d.addEventListener('pointerup', first, true);
+	}
+})();
+</script>
+<script>
+// Startmeldung: Gerät, Browser und Ladefehler, schon bevor Godot läuft. Nur ES5, damit auch alte Browser sie ausführen.
+// Keine Backslashes verwenden: Godot entfernt sie beim Export.
+// Ziel: tw_save_start in supabase/tower_wars.sql, lesen mit tools/telemetry_pull.js. Im WLAN-Test wird nichts verschickt.
+(function () {
+	var API = window.TOWERWARS_API || 'https://bdqftxeacsntzxlldkgg.supabase.co';
+	var KEY = 'sb_publishable_dcEDWJnOCUAd4rbzMxiPyA_w61nX49Y';   // öffentlich, wie in scripts/online.gd
+	var d = document, nav = navigator, began = Date.now(), done = false;
+
+	function uuid() {
+		var b = new Uint8Array(16), hex = '';
+		crypto.getRandomValues(b);
+		b[6] = (b[6] & 15) | 64;
+		b[8] = (b[8] & 63) | 128;
+		for (var i = 0; i < 16; i++) hex += (i === 4 || i === 6 || i === 8 || i === 10 ? '-' : '') + (b[i] + 256).toString(16).slice(1);
+		return hex;
+	}
+	function system() {
+		var ua = nav.userAgent, m;
+		if ((m = /(iPhone|iPad|iPod).*? OS ([0-9_]+)/.exec(ua))) return m[1] + ' iOS ' + m[2].replace(/_/g, '.');
+		if (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1) return 'iPad, Safari ' + ((/Version.([0-9.]+)/.exec(ua) || [])[1] || '?');
+		if ((m = /Android ([0-9.]+)(?:; ([^;)]+))?/.exec(ua))) return 'Android ' + m[1] + (m[2] ? ' ' + m[2] : '');
+		return (/Windows|Mac OS X|CrOS|Linux/.exec(ua) || ['unbekannt'])[0];
+	}
+	var info = {
+		version: '0.48', state: 'laedt', system: system(), ua: String(nav.userAgent).slice(0, 400),
+		screen: screen.width + 'x' + screen.height, dpr: window.devicePixelRatio || 1, window: window.innerWidth + 'x' + window.innerHeight,
+		home: nav.standalone === true, cores: nav.hardwareConcurrency || 0, memory: nav.deviceMemory || 0,
+		wasm: typeof WebAssembly === 'object', errors: []
+	};
+	var id = '';
+	try { id = uuid(); } catch (e) {}
+	// Steht auch in jeder Partie (scripts/telemetry.gd), so passen Partie und Startmeldung zusammen
+	window.TOWERWARS_CLIENT = function () {
+		return JSON.stringify({ start: id, system: info.system, ua: info.ua, screen: info.screen, dpr: info.dpr, home: info.home, gpu: info.gpu || '' });
+	};
+
+	function send() {
+		if (window.TOWERWARS_LAN || !id || !window.fetch) return;
+		info.ms = Date.now() - began;
+		try {
+			fetch(API + '/rest/v1/rpc/tw_save_start', {
+				method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', apikey: KEY },
+				body: JSON.stringify({ p_key: id, p_start: info })
+			}).catch(function () {});
+		} catch (e) {}
+	}
+	function note(text) {
+		text = String(text).slice(0, 300);
+		if (info.errors.length < 8 && info.errors.indexOf(text) < 0) info.errors.push(text);
+	}
+	// Zwischenschritte: Name und Millisekunden seit dem Öffnen. Sie liegen bis zum Erfolg oder Fehler auch im Browser. Stürzt die Seite ab
+	// oder wird sie geschlossen, schickt der nächste Start sie als 'before' mit. Nur so kommen sie nach einem Absturz sicher an.
+	var STORE = 'tw_start';
+	var closed = false;   // ab dann kommen keine Schritte mehr dazu
+	info.steps = [];
+	function keep() {
+		try {
+			localStorage.setItem(STORE, JSON.stringify({ start: id, version: info.version, attempt: info.attempt, percent: info.percent, steps: info.steps, errors: info.errors.slice(0, 3) }));
+		} catch (e) {}
+	}
+	function drop() {
+		closed = true;
+		try { localStorage.removeItem(STORE); } catch (e) {}
+	}
+	function step(name) {
+		if (closed || info.steps.length >= 30) return;
+		info.steps.push([name, Date.now() - began]);
+		keep();
+	}
+	try { info.before = JSON.parse(localStorage.getItem(STORE)) || undefined; } catch (e) {}
+	// Endet die Liste mit 'verborgen' oder 'verlassen', wurde die Seite geschlossen: von Hand oder von iOS (iPhone 8), das lässt sich nicht trennen
+	d.addEventListener('visibilitychange', function () { step(d.hidden ? 'verborgen' : 'sichtbar'); });
+	window.addEventListener('pagehide', function () { step('verlassen'); });
+	// Fertig, wenn die Engine ganz geladen und übersetzt ist
+	['instantiateStreaming', 'instantiate'].forEach(function (name) {
+		var before = window.WebAssembly && WebAssembly[name];
+		if (before) WebAssembly[name] = function () {
+			var result = before.apply(WebAssembly, arguments);
+			result.then(function () { step('uebersetzt'); }, function () {});
+			return result;
+		};
+	});
+	// Godots Ladebalken zählt Engine und Spieldaten zusammen
+	function progress(bar) {
+		var percent = bar.max > 1 ? Math.floor(bar.value / bar.max * 10) * 10 : 0;
+		if (done || percent <= (info.percent || 0)) return;
+		info.percent = percent;
+		if (percent >= 100) step('geladen'); else keep();
+	}
+
+	function gpu(gl) {
+		try {
+			var ext = gl.getExtension('WEBGL_debug_renderer_info');
+			info.gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).slice(0, 120);
+			info.max_texture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+		} catch (e) {}
+	}
+	// Godot fragt mit zwei Probegrafiken nach WebGL 2 und gibt sie nicht frei. Auf alten iPhones fehlt dann womöglich der Speicher für die
+	// richtige (iPhone 8: Kontext beim Start verloren), darum werden sie hier sofort aufgelöst. Gilt nur, bis das Spiel seine eigene Grafik anlegt.
+	var proto = window.HTMLCanvasElement && HTMLCanvasElement.prototype, getContext = proto && proto.getContext;
+	if (getContext) proto.getContext = function (type) {
+		if (this.id === 'canvas') {
+			info.percent = 100;   // der Ladebalken kommt bei schnellem Laden nicht mehr bis ans Ende, dann fehlt auch 'geladen'
+			step('grafik');   // ab hier rechnet Godot am Stück, bis das Spiel läuft
+		}
+		var gl = getContext.apply(this, arguments);
+		if (this.id === 'canvas') step(gl ? 'grafik_da' : 'grafik_fehlt');
+		if (this.id === 'canvas') proto.getContext = getContext;
+		else if (gl && type === 'webgl2') free(gl);
+		return gl;
+	};
+	function free(gl) {
+		try {
+			gl.canvas.width = gl.canvas.height = 1;
+			gl.getExtension('WEBGL_lose_context').loseContext();
+		} catch (e) {}
+	}
+
+	// Geht die Grafik schon beim Start verloren, einmal neu laden. Ohne sessionStorage nicht, sonst drohte eine Endlosschleife.
+	var retrying = false;
+	try { info.attempt = Number(sessionStorage.getItem('tw_versuch') || 0) + 1; } catch (e) { info.attempt = 0; }
+	function retry(text) {
+		if (retrying) return true;
+		if (done || info.attempt !== 1 || !/antialias|context lost|Kontext verloren/i.test(text + info.errors.join())) return false;
+		try { sessionStorage.setItem('tw_versuch', '1'); } catch (e) { return false; }
+		retrying = done = true;
+		drop();
+		info.state = 'fehler';
+		info.retry = true;
+		note(text);
+		send();
+		var box = d.getElementById('status-notice');
+		if (box) box.textContent = 'Einen Moment, das Spiel startet neu ...';
+		setTimeout(function () { location.reload(); }, 1500);
+		return true;
+	}
+	function forget() {
+		try { sessionStorage.removeItem('tw_versuch'); } catch (e) {}
+	}
+
+	// Erst nach einem Fehler: Jeder zusätzliche Kontext kostet auf alten Geräten Speicher
+	function probe(type) {
+		var c = d.createElement('canvas'), why = '', gl = null;
+		c.addEventListener('webglcontextcreationerror', function (e) { why = e.statusMessage || ''; });
+		try { gl = getContext.call(c, type); } catch (e) { why = String(e); }
+		if (why) note(type + ': ' + why);
+		if (!gl) return false;
+		gpu(gl);
+		free(gl);
+		return true;
+	}
+
+	function advice() {
+		if (!info.webgl2 && !info.wasm)
+			return 'Der Browser sperrt WebGL und WebAssembly. Auf iPhone und iPad macht das der Blockierungsmodus ' +
+				'(Einstellungen → Datenschutz & Sicherheit). Er lässt sich für diese Seite ausschalten.';
+		if (!info.webgl2)
+			return 'Der Browser stellt gerade keine 3D-Grafik (WebGL 2) bereit. Oft hilft: alle anderen Tabs schließen, ' +
+				'das Gerät neu starten, das System aktualisieren. Auf iPhone und iPad braucht es mindestens iOS 15.';
+		return 'Oft hilft: alle anderen Tabs schließen, das Gerät neu starten und die Seite nochmals öffnen.';
+	}
+	function failed(text) {
+		if (done || retry(text)) return;
+		done = true;
+		drop();
+		forget();
+		info.state = 'fehler';
+		note(text);
+		info.webgl2 = probe('webgl2');
+		info.webgl1 = info.webgl2 || probe('webgl');
+		send();
+		var box = d.getElementById('status-notice');
+		if (!box) return;
+		var lines = ['Das Spiel konnte nicht starten.', advice(), info.system + ' · WebGL 2: ' + (info.webgl2 ? 'ja' : 'nein') +
+			' · WebAssembly: ' + (info.wasm ? 'ja' : 'nein'), text];
+		box.textContent = '';
+		lines.forEach(function (line, i) {
+			var p = d.createElement('p');
+			p.textContent = line;
+			if (i > 1) p.style.cssText = 'font-size:12px;opacity:.7';
+			box.appendChild(p);
+		});
+	}
+	function running() {
+		if (done) return;
+		step('laeuft');
+		done = true;
+		forget();
+		info.state = 'laeuft';
+		var gl = null;
+		try { gl = d.getElementById('canvas').getContext('webgl2'); } catch (e) {}
+		info.webgl2 = !!gl;
+		if (gl) gpu(gl);
+		send();
+		follow(gl);
+	}
+	// 'laeuft' heißt nur, dass Godot gestartet ist. Ob man etwas sieht, zeigt sich erst danach (iPhone 8: schwarz).
+	function follow(gl) {
+		info.frames = 0;
+		info.pictures = {};
+		var marks = [5, 15], since = Date.now(), black = 0;
+		requestAnimationFrame(function frame() {
+			if (closed) return;
+			info.frames++;
+			if (info.frames === 1) { step('bild'); info.pictures.bild = look(gl); send(); }
+			if (black || Date.now() - since >= marks[0] * 1000) {
+				var picture = look(gl);
+				// Erst zehn schwarze Bilder hintereinander zählen, und nie, während die Seite verborgen ist
+				if (picture && picture.black && !d.hidden) black++; else black = 0;
+				if (black >= 10) { info.pictures.leer = picture; return frozen(); }
+				if (!black) {
+					var name = 'lebt_' + marks.shift();
+					step(name);
+					info.pictures[name] = picture;
+					if (!marks.length) {
+						drop();
+						try { sessionStorage.removeItem('tw_leer'); } catch (e) {}
+					}
+					send();
+				}
+			}
+			requestAnimationFrame(frame);
+		});
+	}
+	// iPhone 8: Das Spiel läuft, aber das Bild bleibt schwarz oder steht still, ohne dass der Browser etwas meldet.
+	// Einmal neu laden, beim zweiten Mal nur noch ein Hinweis.
+	function frozen() {
+		var again = true;
+		try {
+			again = sessionStorage.getItem('tw_leer') === '1';
+			sessionStorage.setItem('tw_leer', '1');
+			again = again || sessionStorage.getItem('tw_leer') !== '1';
+		} catch (e) {}
+		step('bild_leer');
+		drop();
+		info.state = 'fehler';
+		info.retry = !again;
+		note('Bild leer, das Spiel läuft ohne Bild');
+		send();
+		var box = d.createElement('div'), text = d.createElement('p');
+		box.id = 'bild-leer';
+		box.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:10;padding:30vh 24px 0;background:#080d17;color:#cfe3ff;font:20px system-ui,sans-serif;text-align:center';
+		text.textContent = again ? 'Auf diesem Gerät bleibt das Bild stehen. Oft hilft: alle anderen Apps und Tabs schließen, das Gerät neu starten und das Spiel nochmals öffnen.'
+			: 'Einen Moment, das Spiel startet neu ...';
+		box.appendChild(text);
+		if (again) {
+			var button = d.createElement('button');
+			button.textContent = 'NOCHMALS VERSUCHEN';
+			button.style.cssText = 'margin-top:20px;padding:18px 22px;background:#0f1d30;color:#4fd8ff;border:2px solid #4fd8ff;border-radius:12px;font:inherit';
+			button.onclick = function () { location.reload(); };
+			box.appendChild(button);
+		} else setTimeout(function () { location.reload(); }, 1500);
+		d.body.appendChild(box);
+	}
+	// Direkt nach Godots Zeichnen: Sind fünf senkrechte Linien ganz schwarz (0,0,0)? Das Spiel selbst malt nirgends reines Schwarz über alles,
+	// sein Hintergrund ist dunkelblau. Dazu Mitte des Bilds, Mitte und Zustand von Godots Zwischenbild (offscreen) und Grafikfehler.
+	function look(gl) {
+		if (!gl) return null;
+		try {
+			var w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, data = new Uint8Array(h * 4), black = true, middle = '', i, k;
+			var error = gl.getError(), fbo = gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER), pixel = new Uint8Array(4);
+			var bound = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING), pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+			gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+			if (bound) gl.readPixels(w >> 1, h >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+			gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+			for (k = 1; k <= 5; k++) {
+				gl.readPixels(Math.floor(w * k / 6), 0, 1, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+				for (i = 0; black && i < data.length; i += 4) black = !(data[i] || data[i + 1] || data[i + 2]);
+				if (k === 3) { i = (h >> 1) * 4; middle = data[i] + ',' + data[i + 1] + ',' + data[i + 2]; }
+			}
+			gl.bindFramebuffer(gl.READ_FRAMEBUFFER, bound);
+			gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+			return { size: w + 'x' + h, black: black, middle: middle, offscreen: bound ? pixel[0] + ',' + pixel[1] + ',' + pixel[2] : '', fbo: fbo === 36053 ? 'ok' : fbo,
+				error: error, error_read: gl.getError(), lost: gl.isContextLost() };
+		} catch (e) { note('Bild prüfen: ' + e); return null; }
+	}
+
+	// Godot schreibt seine Fehler in die Konsole
+	var logBefore = console.error;
+	console.error = function () {
+		note(Array.prototype.join.call(arguments, ' '));
+		return logBefore.apply(console, arguments);
+	};
+	window.addEventListener('error', function (e) { if (e.message) note(e.message); });
+	window.addEventListener('unhandledrejection', function (e) { note(e.reason && e.reason.message || e.reason); });
+	// Godot meldet Grafikfehler auch über alert
+	var alertBefore = window.alert;
+	window.alert = function (text) {
+		if (retry(String(text))) return;
+		var shown = done && info.state === 'fehler';   // der Hinweis steht schon auf der Seite
+		note(text);
+		info.state = 'fehler';
+		send();
+		if (!shown) alertBefore.call(window, text);
+	};
+
+	step('seite');
+	send();
+	d.addEventListener('DOMContentLoaded', function () {
+		var status = d.getElementById('status'), notice = d.getElementById('status-notice'), canvas = d.getElementById('canvas');
+		if (!status || !notice || !canvas) return;
+		canvas.addEventListener('webglcontextlost', function () {
+			step('grafik_verloren');
+			note('WebGL-Kontext verloren nach ' + Math.round((Date.now() - began) / 1000) + ' s');
+			send();
+		});
+		var bar = d.getElementById('status-progress');
+		if (bar) new MutationObserver(function () { progress(bar); }).observe(bar, { attributes: true, attributeFilter: ['value', 'max'] });
+		// Godots Startseite entfernt #status, wenn das Spiel läuft, und füllt #status-notice bei einem Fehler
+		var watch = new MutationObserver(check);
+		function check() {
+			if (!d.getElementById('status')) running();
+			else if (notice.style.display === 'block' && notice.textContent) failed(notice.innerText || notice.textContent);
+			if (done) watch.disconnect();
+		}
+		watch.observe(d.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+		check();
+	});
+})();
+</script>
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<script src="index.js"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":14825924,"index.wasm":23115329},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			// There's a chance that installing the service worker would fix the issue
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				// For some reason, `getRegistration()` can stall
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				// Reload if there was no error.
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			// Display the message as usual
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>
+
